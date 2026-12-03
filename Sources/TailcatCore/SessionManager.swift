@@ -577,6 +577,53 @@ import Combine
                                           environment: ["ADB": snapshot.adb.path]))
     }
 
+    /// Sends this computer's ADB public key through the forwarded ADB entry so EVCC can
+    /// ask the person at the car to authorize it when the system prompt never appears.
+    @discardableResult public func sendADBPublicKey(_ id: UUID, publicKeyURL: URL? = nil) -> Task<Void, Never>? {
+        guard let target = try? operationTarget(id, requireOnline: false) else {
+            log(id, "发送公钥：设备通道未建立，请先连接"); return nil
+        }
+        let parts = target.serial.split(separator: ":")
+        guard parts.count == 2, let port = UInt16(parts[1]) else { return nil }
+        let host = String(parts[0])
+        return Task { [weak self] in
+            guard let self else { return }
+            do {
+                let token = try await self.localADBKeyToken(adb: target.adb, publicKeyURL: publicKeyURL)
+                let local = ADBKeyOffer.fingerprint(token) ?? "—"
+                self.log(id, "正在发送本机 ADB 公钥，指纹 \(local)")
+                let reply = try await ADBKeyOffer.send(host: host, port: port, keyToken: token)
+                guard self.targetIsCurrent(id, target) else { return }
+                if !reply.fingerprint.isEmpty, reply.fingerprint != local {
+                    self.log(id, "发送公钥：车机返回的指纹与本机不一致（\(reply.fingerprint)），请勿允许")
+                    return
+                }
+                self.log(id, "发送公钥：\(reply.status.message)")
+            } catch is CancellationError {
+                return
+            } catch {
+                self.log(id, "发送公钥失败：\(Credentials.redact(error.localizedDescription))")
+            }
+        }
+    }
+
+    private func localADBKeyToken(adb: URL, publicKeyURL: URL?) async throws -> String {
+        let url = publicKeyURL ?? ADBKeyOffer.defaultPublicKeyURL()
+        if let text = try? String(contentsOf: url, encoding: .utf8) {
+            guard let token = ADBKeyOffer.keyToken(text) else { throw ADBKeyOffer.OfferError.noKey("\(url.path) 格式无效") }
+            return token
+        }
+        // adb keeps only the private key on some setups; derive the public line from it.
+        let privateKey = url.deletingPathExtension()
+        guard FileManager.default.fileExists(atPath: privateKey.path) else {
+            throw ADBKeyOffer.OfferError.noKey("请先在本机运行一次 adb 以生成密钥")
+        }
+        let result = try await runner.run(Command(adb, ["pubkey", privateKey.path], timeout: 10), onOutput: { _ in })
+        try result.requireSuccess()
+        guard let token = ADBKeyOffer.keyToken(result.output) else { throw ADBKeyOffer.OfferError.noKey("adb pubkey 输出无效") }
+        return token
+    }
+
     public func terminalCommand(_ id: UUID) async throws -> (adb: String, serial: String) {
         let target = try operationTarget(id)
         try await validateTarget(id, target)

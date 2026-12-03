@@ -23,6 +23,7 @@ func expectThrows<T>(_ expression: @autoclosure () throws -> T, file: String = #
         let reachability = ReachabilityTests()
         let identity = IdentityTests()
         let relay = RelayTests()
+        let keyOffer = ADBKeyOfferTests()
         var checks: [(String, @MainActor () async throws -> Void)] = [
             ("credential authorization cache / silent observation / update", { try reachability.testCredentialsReuseAuthorizationAndUpdateCache() }),
             ("batch ping / bounded concurrency / latency / redaction / no ADB", { try await reachability.testAllDevicesBoundedResultsAndNoADBCommands() }),
@@ -57,7 +58,10 @@ func expectThrows<T>(_ expression: @autoclosure () throws -> T, file: String = #
             ("GUI exit cancels CLI tasks / preserves external bridge", { try await integration.testShutdownCancelsGUICreatedCLITaskWithoutDisconnect() }),
             ("Homebrew batch / argv / no upgrade / existing discovery", { try await integration.testInstallerBatchUsesExactCommandsAndConfiguresPaths() }),
             ("Homebrew failure / missing brew / cancellation", { try await integration.testInstallerFailureMissingBrewAndCancellation() }),
-            ("installed path persists / external connection preserved", { try await integration.testInstalledComponentPersistsWhileCLIStaysOnline() })
+            ("installed path persists / external connection preserved", { try await integration.testInstalledComponentPersistsWhileCLIStaysOnline() }),
+            ("ADB key offer / packet matches car-side encoding", { try keyOffer.testPacketAndReplyMatchCarSideEncoding() }),
+            ("ADB key offer / key token and fingerprint", { try keyOffer.testKeyTokenValidationAndFingerprint() }),
+            ("ADB key offer / supported and legacy car-side Tailcat", { try await keyOffer.testSendHandlesSupportedAndLegacyPeers() })
         ]
         if CommandLine.arguments.contains("--native-tailcat") {
             checks.append(("installed Tailcat / inline JSON resolve without remote dial", { try await relay.testNativeInlineMapResolve() }))

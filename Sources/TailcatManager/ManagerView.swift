@@ -310,7 +310,7 @@ private struct DeviceDetailView: View {
                                 .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
                         }
                         if session.state == .unauthorized {
-                            Text("Tailcat 通道已建立。远端 ADB 尚未接受本机密钥，需要完成设备侧授权。")
+                            Text("Tailcat 通道已建立。远端 ADB 尚未接受本机密钥，需要完成设备侧授权。车机没有弹出授权确认时，可发送本机公钥，由车机上的 EVCC 弹窗确认。")
                                 .foregroundStyle(.orange).textSelection(.enabled)
                         }
                         if let error = session.error { Text(error).foregroundStyle(session.state == .failed ? .red : .secondary).textSelection(.enabled) }
@@ -328,6 +328,9 @@ private struct DeviceDetailView: View {
                         HStack {
                             Button("探测链路") { manager.diagnose(profile.id) }.disabled(session.serial == nil || session.state.isBusy)
                             Button("刷新信息") { manager.refreshDeviceInformation(profile.id) }.disabled(session.state != .online)
+                            Button("发送 ADB 公钥") { manager.sendADBPublicKey(profile.id) }
+                                .disabled(session.serial == nil || session.state.isBusy || session.state == .online)
+                                .help("车机不弹出调试授权时，把本机 ADB 公钥发给车机上的 EVCC 确认（同样适用于无线调试端口）")
                             Button(manager.isTemporary(profile.id) ? "编辑临时设备" : "编辑设备") { edit() }.disabled(session.serial != nil || session.state.isBusy)
                             if let serial = session.serial {
                                 Button("复制 ADB 入口") {

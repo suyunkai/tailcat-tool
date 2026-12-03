@@ -47,6 +47,7 @@ swift run TailcatManager
 - 添加设备后选择“连接”。每台设备有独立进程和 ADB serial，支持同时连接。自动端口从 5556 到 5655 逐个实际绑定，已有监听端口保持；也可为设备指定固定端口。
 - 新建和编辑设备、临时连接时，“DERP 中继”默认选择“默认（官方节点）”。可改选自定义，填写 HTTP/HTTPS JSON 链接或直接粘贴节点 JSON；支持 `derpMap` 包装与末尾逗号。输入名称并点“保存为预设”后，其他新建连接可从下拉框快捷选择。每个设备保存独立配置，修改预设不会改动已保存的设备；临时设备的配置仍仅保留在本次运行中。
 - 待授权、离线、转发进程退出分别显示。只有 ADB `device` 状态允许安装、文件传输、Shell 和 scrcpy。
+- 车机一直显示待授权、系统不弹调试确认时，点“发送 ADB 公钥”把本机 `~/.android/adbkey.pub`（或 `$ANDROID_USER_HOME/adbkey.pub`，都没有时用 `adb pubkey`）经当前转发发给车机。车机 EVCC 弹窗显示指纹，与应用显示一致后让对方允许，再点“重新连接”。适用于普通 TCP 与无线调试端口，只发送公钥，不发送私钥。需要车机 EVCC 3.5.41 及以上、Tailcat 运行组件 0.8.0-evcc.1 及以上；车机组件较旧时提示改为在 EVCC 的 Tailcat 设置中粘贴公钥。协议见 EVCC-App `docs/development/tailcat-adb-key-assist.md`。
 - 所有任务在启动时固定设备、ADB 路径及 serial。切换侧栏不会改变任务目标；重连、断开会先取消该设备正在执行的任务。
 - 支持 APK 覆盖安装、文件/目录上传下载、单条 Shell 命令、系统 Terminal 和独立 scrcpy 窗口。任务输出与取消按钮位于底部。
 - 关闭主窗口后连接继续运行，从菜单栏重新打开；退出应用会停止 GUI 启动的设备任务（包括 CLI 入口上的 GUI 任务）及应用创建的通道，只对应用自建通道的 serial 执行 `adb disconnect`，保留 CLI 通道，不会重启全局 ADB 服务。
