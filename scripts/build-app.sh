@@ -21,6 +21,9 @@ mkdir -p "$TASK_APP/Contents/MacOS" "$TASK_APP/Contents/Resources"
 cp "$TASK_BIN/TailcatManager" "$TASK_APP/Contents/MacOS/TailcatManager"
 cp "$TASK_BIN/TailcatCredentialHelper" "$TASK_APP/Contents/MacOS/TailcatCredentialHelper"
 cp "$TASK_ROOT/resources/Info.plist" "$TASK_APP/Contents/Info.plist"
+if [[ "${1:-}" == "--local-edition" ]]; then
+    /usr/libexec/PlistBuddy -c 'Add :TailcatLocalEdition bool true' "$TASK_APP/Contents/Info.plist"
+fi
 cp "$TASK_ROOT/resources/AppIcon.icns" "$TASK_APP/Contents/Resources/AppIcon.icns"
 cp "$TASK_ROOT/LICENSE" "$TASK_APP/Contents/Resources/LICENSE"
 cp "$TASK_ROOT/THIRD_PARTY_NOTICES.md" "$TASK_APP/Contents/Resources/THIRD_PARTY_NOTICES.md"

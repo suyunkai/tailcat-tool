@@ -264,6 +264,7 @@ private struct DeviceDetailView: View {
     let reportError: (String) -> Void
     @State private var tab = 0
     @State private var shellCommand = ""
+    @State private var editingRelayMap = false
     private var session: DeviceSession { manager.session(profile.id) }
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
@@ -317,6 +318,12 @@ private struct DeviceDetailView: View {
                         VStack(spacing: 13) {
                             DetailRow("本地入口", session.serial ?? "未分配")
                             DetailRow("远端端口", String(session.isExternalCLI ? manager.externalSessions[profile.id]?.first(where: { $0.serial == session.serial })?.remotePort ?? profile.remotePort : profile.remotePort))
+                            HStack {
+                                DetailRow("中继地图", profile.relayMapURL.flatMap { URL(string: $0)?.host }
+                                    .map { "自定义地图 · \($0)" } ?? "使用 Tailcat 地址自带的中继")
+                                Button("更换中继…") { editingRelayMap = true }
+                                    .controlSize(.small)
+                            }
                             DetailRow("链路", session.route)
                             DetailRow("设备型号", session.model)
                             DetailRow("设备代号", session.product)
@@ -368,6 +375,9 @@ private struct DeviceDetailView: View {
                 }
             }
         }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .sheet(isPresented: $editingRelayMap) {
+            RelayMapEditorView(manager: manager, profile: profile)
+        }
     }
     private func runShell() {
         guard !shellCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }

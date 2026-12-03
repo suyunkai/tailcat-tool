@@ -20,6 +20,7 @@ private final class SpyCredentialStore: CredentialStore {
 
 @MainActor private final class FakeTransport: ForwardTransport {
     var handles: [Int: FakeProcess] = [:]
+    var addresses: [Int: String] = [:]
     var exits: [Int: (Int32) -> Void] = [:]
     var openDelay: UInt64 = 0
     var nextPort = 5556
@@ -27,6 +28,7 @@ private final class SpyCredentialStore: CredentialStore {
               onLog: @escaping (String) -> Void, onExit: @escaping (Int32) -> Void) async throws -> ForwardConnection {
         if openDelay > 0 { try await Task.sleep(nanoseconds: openDelay) }
         let port = preferredPort ?? nextPort; nextPort += 1
+        addresses[port] = address
         let process = FakeProcess(Int32(port)); handles[port] = process; exits[port] = onExit
         return ForwardConnection(handle: process, port: port)
     }
@@ -243,6 +245,123 @@ private final class SpyCredentialStore: CredentialStore {
         try expectEqual(try store.load().profiles[0].id, id)
         let metadata = try String(contentsOf: store.directory.appendingPathComponent("configuration.json"))
         try expectFalse(metadata.contains(original) || metadata.contains(edited))
+    }
+
+    func testRelayForwardAndBothPingPaths() async throws {
+        let runner = FakeRunner(), transport = FakeTransport()
+        let normal = "tc" + String(repeating: "A", count: 30)
+        let original = "tc" + String(repeating: "B", count: 30)
+        let firstRelay = "tc" + String(repeating: "C", count: 30)
+        let nextRelay = "tc" + String(repeating: "D", count: 30)
+        let url = "https://relay.example.test/custom.json"
+        var resolution = firstRelay
+        let tools = ToolSettings(tailcat: "/usr/bin/true", adb: "/usr/bin/true")
+        let manager = SessionManager(configuration: AppConfiguration(tools: tools),
+            credentials: MemoryCredentialStore(), runner: runner, monitorInterval: 60_000_000_000,
+            resolveRelay: { raw, mapURL, _, _ in
+                if raw == original && mapURL == url { return resolution }
+                if raw == normal && mapURL == nil { return raw }
+                throw ManagerError.message("Unexpected device or relay map")
+            }, makeTransport: { _, _ in transport })
+        let custom = try manager.saveTemporaryDevice(address: original, preferredPort: 6666, relayMapURL: url)
+        let plain = try manager.saveTemporaryDevice(address: normal, preferredPort: 6667)
+        await manager.connect(custom)?.value
+        await manager.connect(plain)?.value
+        try expectEqual(transport.addresses, [6666: firstRelay, 6667: normal])
+        try expectEqual(try manager.addressForEditing(custom), original)
+
+        resolution = nextRelay
+        manager.diagnose(custom)
+        manager.testAllDevices()
+        while manager.reachability.isRunning { try await Task.sleep(nanoseconds: 1_000_000) }
+        try expectTrue(runner.calls.contains(["ping", "--timeout=3s", firstRelay]))
+        try expectTrue(runner.calls.contains(["ping", "--timeout=5s", nextRelay]))
+        try expectTrue(runner.calls.contains(["ping", "--timeout=5s", normal]))
+        await manager.connect(custom)?.value
+        try expectEqual(transport.addresses[6666], nextRelay)
+        await manager.shutdown()
+    }
+
+    func testRelayOnlyEditWhileOnlineAndRollback() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let configDirectory = directory.appendingPathComponent("manager")
+        let store = ConfigurationStore(directory: configDirectory)
+        let runner = FakeRunner(), transport = FakeTransport(), vault = SpyCredentialStore()
+        let saved = DeviceProfile(name: "Saved", preferredPort: 6666)
+        let other = DeviceProfile(name: "Other")
+        let tools = ToolSettings(tailcat: "/usr/bin/true", adb: "/usr/bin/true")
+        let config = AppConfiguration(profiles: [saved, other], tools: tools)
+        try store.save(config)
+        let original = "tc" + String(repeating: "S", count: 30)
+        let routed = "tc" + String(repeating: "R", count: 30)
+        let url = "https://relay.example.test/map.json"
+        try vault.write(original, id: saved.id)
+        vault.resetCounts()
+        let manager = SessionManager(configuration: config, configurationStore: store, credentials: vault,
+            runner: runner, monitorInterval: 60_000_000_000,
+            resolveRelay: { address, setting, _, _ in address == original && setting == url ? routed : address }, makeTransport: { _, _ in transport })
+
+        try manager.saveRelayMap(id: other.id, relayMapURL: url)
+        let temporary = try manager.saveTemporaryDevice(address: "tc" + String(repeating: "T", count: 30))
+        try manager.saveRelayMap(id: temporary, relayMapURL: url)
+        try expectEqual(manager.temporaryProfiles.first?.relayMapURL, url)
+        try expectEqual(try store.load().profiles.map(\.id), [saved.id, other.id])
+        try expectEqual(vault.reads, 0)
+        try expectEqual(vault.writes, 0)
+        try expectEqual(vault.deletes, 0)
+
+        await manager.connect(saved.id)?.value
+        let handle = transport.handles[6666]!
+        vault.resetCounts()
+        try manager.saveRelayMap(id: saved.id, relayMapURL: url)
+        try expectTrue(handle.isRunning)
+        try expectEqual(manager.session(saved.id).state, .online)
+        try expectEqual(transport.addresses[6666], original)
+        manager.diagnose(saved.id)
+        manager.testAllDevices()
+        while manager.reachability.isRunning { try await Task.sleep(nanoseconds: 1_000_000) }
+        try expectTrue(runner.calls.contains(["ping", "--timeout=3s", original]))
+        try expectTrue(runner.calls.contains(["ping", "--timeout=5s", routed]))
+        try expectEqual(vault.writes, 0)
+        try expectEqual(vault.deletes, 0)
+        let beforeFailure = manager.profiles
+        try expectEqual(try store.load().profiles, beforeFailure)
+        try FileManager.default.moveItem(at: configDirectory, to: directory.appendingPathComponent("last-config"))
+        try Data("blocked".utf8).write(to: configDirectory)
+        try expectThrows(try manager.saveRelayMap(id: saved.id, relayMapURL: nil))
+        try expectEqual(manager.profiles, beforeFailure)
+        try expectTrue(handle.isRunning)
+        await manager.connect(saved.id)?.value
+        try expectEqual(transport.addresses[6666], routed)
+        await manager.shutdown()
+    }
+
+    func testRelayMapSettingsRoundTripAndClear() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ConfigurationStore(directory: directory)
+        let manager = SessionManager(configurationStore: store, credentials: MemoryCredentialStore(), runner: FakeRunner())
+        let address = "tc" + String(repeating: "T", count: 30)
+        let map = "https://relay.example.test/regions.json"
+        let original = DeviceProfile(name: "Legacy profile")
+        let legacy = try JSONEncoder().encode(original)
+        try expectFalse(String(decoding: legacy, as: UTF8.self).contains("relayMapURL"))
+        try expectNil(try JSONDecoder().decode(DeviceProfile.self, from: legacy).relayMapURL)
+
+        let id = try manager.saveTemporaryDevice(address: address, relayMapURL: "  " + map + "\n")
+        try expectEqual(manager.temporaryProfiles.first?.relayMapURL, map)
+        try expectTrue(try store.load().profiles.isEmpty)
+        try manager.promoteTemporaryDevice(id, name: "Saved route")
+        try expectEqual(try store.load().profiles.first?.relayMapURL, map)
+        try expectThrows(try manager.saveDevice(id: id, name: "Invalid edit", address: address,
+                                                preferredPort: nil, remotePort: 5555, relayMapURL: "http://invalid.example"))
+        try expectEqual(manager.profiles.first?.relayMapURL, map)
+        try expectEqual(try store.load().profiles.first?.name, "Saved route")
+        _ = try manager.saveDevice(id: id, name: "Saved route", address: address, preferredPort: nil,
+                                   remotePort: 5555, relayMapURL: "  ")
+        try expectNil(try store.load().profiles.first?.relayMapURL)
+        try expectEqual(try manager.addressForEditing(id), address)
     }
 
     func testTemporaryDevicesAreMemoryOnlyAndCloseIndependently() async throws {

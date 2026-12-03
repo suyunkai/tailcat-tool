@@ -32,8 +32,12 @@ public struct ReachabilityResult: Identifiable {
     @Published public private(set) var isRunning = false
     @Published public private(set) var isCancelling = false
     private let runner: any CommandExecuting
+    private let resolveRelay: RelayAddressResolver
     private var job: Task<Void, Never>?
-    public init(runner: any CommandExecuting) { self.runner = runner }
+    public init(runner: any CommandExecuting, resolveRelay: @escaping RelayAddressResolver = RelayMap.connectionAddress) {
+        self.runner = runner
+        self.resolveRelay = resolveRelay
+    }
     public var completedCount: Int { results.filter { $0.state != .queued && $0.state != .testing }.count }
     public var reachableCount: Int { results.filter { $0.state == .reachable }.count }
     public var adbOnlineCount: Int { results.filter { $0.adbState == .online }.count }
@@ -83,10 +87,12 @@ public struct ReachabilityResult: Identifiable {
                 throw ManagerError.message("没有有效连接凭据，请编辑设备或导入地址簿")
             }
             try Task.checkCancellation()
-            let result = try await runner.run(Command(executable, ["ping", "--timeout=5s", credential], timeout: 8), onOutput: { _ in })
+            let target = try await resolveRelay(credential, profile.relayMapURL, executable, runner)
+            try Task.checkCancellation()
+            let result = try await runner.run(Command(executable, ["ping", "--timeout=5s", target], timeout: 8), onOutput: { _ in })
             try Task.checkCancellation()
             if result.cancelled { throw CancellationError() }
-            let output = Credentials.redact(result.output, address: credential)
+            let output = Credentials.redact(result.output, address: target)
             results[index].detail = String(output.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1000))
             if !result.timedOut, result.exitCode == 0,
                let pong = output.components(separatedBy: .newlines).last(where: { $0.hasPrefix("pong in ") }),
@@ -102,6 +108,7 @@ public struct ReachabilityResult: Identifiable {
             }
         } catch is CancellationError { results[index].state = .cancelled }
         catch {
+            if Task.isCancelled { results[index].state = .cancelled; return }
             results[index].state = .failed
             results[index].detail = String(Credentials.redact(error.localizedDescription).prefix(1000))
         }

@@ -13,7 +13,7 @@ struct ReachabilityView: View {
                 Spacer()
                 Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
             }
-            Text("测试全部设备的 Tailcat ping，每次探测最长 8 秒，同时测试 3 台；并显示已有 ADB 状态。测试不会建立或断开 ADB 连接。")
+            Text("最多同时测试 3 台设备。结果显示 Tailcat 响应、实际链路和已有的 ADB 连接状态。")
                 .font(.callout).foregroundStyle(.secondary)
             HStack {
                 if checker.isRunning {

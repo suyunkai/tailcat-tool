@@ -2,6 +2,59 @@ import SwiftUI
 import AppKit
 import TailcatCore
 
+private struct RelayMapField: View {
+    @Binding var url: String
+
+    var body: some View {
+        LabeledContent("中继地图") {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    TextField("中继地图", text: $url, prompt: Text("粘贴 HTTPS 地图链接（可选）"))
+                        .labelsHidden()
+                    if !url.isEmpty {
+                        Button("清除") { url = "" }
+                            .accessibilityLabel("清除中继地图")
+                    }
+                }
+                Text("下次连接时使用此地图。留空使用 Tailcat 地址自带的中继。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+struct RelayMapEditorView: View {
+    let manager: SessionManager
+    let profile: DeviceProfile
+    @Environment(\.dismiss) private var dismiss
+    @State private var url: String
+    @State private var error: String?
+
+    init(manager: SessionManager, profile: DeviceProfile) {
+        self.manager = manager
+        self.profile = profile
+        _url = State(initialValue: profile.relayMapURL ?? "")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text("更换 \(profile.name) 的中继").font(.title2)
+            Form { RelayMapField(url: $url) }.textFieldStyle(.roundedBorder)
+            if let error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
+            HStack {
+                Spacer()
+                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("保存") {
+                    do {
+                        try manager.saveRelayMap(id: profile.id, relayMapURL: url)
+                        dismiss()
+                    } catch { self.error = error.localizedDescription }
+                }.keyboardShortcut(.defaultAction)
+            }
+        }.padding(24).frame(width: 460)
+    }
+}
+
 struct DeviceEditorView: View {
     @ObservedObject var manager: SessionManager
     let profile: DeviceProfile?
@@ -10,6 +63,7 @@ struct DeviceEditorView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var address = ""
+    @State private var relayMapURL = ""
     @State private var port = ""
     @State private var remotePort = "5555"
     @State private var reveal = false
@@ -25,6 +79,7 @@ struct DeviceEditorView: View {
                 if reveal { TextField("Tailcat 地址", text: $address) }
                 else { SecureField("Tailcat 地址", text: $address) }
                 Toggle("显示完整连接凭据", isOn: $reveal)
+                RelayMapField(url: $relayMapURL)
                 TextField("本地端口（留空自动）", text: $port)
                 TextField("远端 ADB 端口", text: $remotePort)
             }.textFieldStyle(.roundedBorder)
@@ -40,6 +95,7 @@ struct DeviceEditorView: View {
         .onAppear {
             guard let profile else { return }
             name = profile.name; port = profile.preferredPort.map(String.init) ?? ""; remotePort = String(profile.remotePort)
+            relayMapURL = profile.relayMapURL ?? ""
             do { address = try manager.addressForEditing(profile.id) }
             catch { self.error = error.localizedDescription }
         }
@@ -53,10 +109,12 @@ struct DeviceEditorView: View {
             }
             let id: UUID
             if temporary {
-                id = try manager.saveTemporaryDevice(id: profile?.id, name: name, address: address, preferredPort: local, remotePort: remote)
+                id = try manager.saveTemporaryDevice(id: profile?.id, name: name, address: address,
+                                                     preferredPort: local, remotePort: remote, relayMapURL: relayMapURL)
                 if profile == nil { manager.connect(id) }
             } else {
-                id = try manager.saveDevice(id: profile?.id, name: name, address: address, preferredPort: local, remotePort: remote)
+                id = try manager.saveDevice(id: profile?.id, name: name, address: address,
+                                            preferredPort: local, remotePort: remote, relayMapURL: relayMapURL)
             }
             saved(id); dismiss()
         } catch { self.error = error.localizedDescription }

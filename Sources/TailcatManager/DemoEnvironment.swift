@@ -59,6 +59,7 @@ import TailcatCore
         let manager = SessionManager(configuration: AppConfiguration(profiles: profiles, tools: settings),
                                      credentials: vault, runner: DemoRunner(),
                                      allowsComponentInstallation: false,
+                                     resolveRelay: { address, _, _, _ in address },
                                      makeTransport: { _, _ in transport })
         manager.connect(profiles[0].id); manager.connect(profiles[1].id)
         return manager

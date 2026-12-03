@@ -1,19 +1,23 @@
 import Foundation
 
+public typealias RelayAddressResolver = @MainActor (_ address: String, _ mapURL: String?, _ executable: URL, _ runner: any CommandExecuting) async throws -> String
+
 public struct DeviceProfile: Identifiable, Codable, Equatable {
     public var id: UUID
     public var name: String
     public var legacyUsername: String?
     public var preferredPort: Int?
     public var remotePort: Int
+    public var relayMapURL: String?
 
     public init(id: UUID = UUID(), name: String, legacyUsername: String? = nil,
-                preferredPort: Int? = nil, remotePort: Int = 5555) {
+                preferredPort: Int? = nil, remotePort: Int = 5555, relayMapURL: String? = nil) {
         self.id = id
         self.name = name
         self.legacyUsername = legacyUsername
         self.preferredPort = preferredPort
         self.remotePort = remotePort
+        self.relayMapURL = relayMapURL
     }
 }
 

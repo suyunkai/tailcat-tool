@@ -77,7 +77,13 @@ struct TailcatManagerApp: App {
                 let runner = ProcessRunner()
                 let credentials: any CredentialStore
                 if let helper = Bundle.main.url(forAuxiliaryExecutable: "TailcatCredentialHelper") {
-                    credentials = try HelperCredentialStore(bundledHelper: helper)
+                    if Bundle.main.object(forInfoDictionaryKey: "TailcatLocalEdition") as? Bool == true {
+                        // A separately signed local build installs its own helper. macOS handles access to existing items.
+                        let localDirectory = store.directory.appendingPathComponent("LocalCredentialHelper/v1")
+                        credentials = try HelperCredentialStore(bundledHelper: helper, directory: localDirectory)
+                    } else {
+                        credentials = try HelperCredentialStore(bundledHelper: helper)
+                    }
                 } else if Bundle.main.bundleIdentifier != nil {
                     throw ManagerError.message("应用包缺少凭据助手，请重新打包")
                 } else { credentials = KeychainCredentialStore() }

@@ -24,6 +24,10 @@ func expectThrows<T>(_ expression: @autoclosure () throws -> T, file: String = #
         let reachability = ReachabilityTests()
         let apkProgress = APKInstallProgressTests()
         var checks: [(String, @MainActor () async throws -> Void)] = [
+            ("per-device relay settings / old profiles / promote and clear", { try session.testRelayMapSettingsRoundTripAndClear() }),
+            ("per-device relay forwarding / ping / reconnect", { try await session.testRelayForwardAndBothPingPaths() }),
+            ("online relay-only edit / no credential access / rollback", { try await session.testRelayOnlyEditWhileOnlineAndRollback() }),
+            ("relay map selection / native address compatibility", { try await RelayMapTests().testRouteSwitching() }),
             ("APK terminal progress / split lines / upload versus install", { try apkProgress.testSplitTerminalProgressAndInstallationPhase() }),
             ("APK live progress / fixed device / duplicate prevention", { try await session.testAPKInstallShowsLivePhasesAndKeepsFixedTarget() }),
             ("APK failure / timeout / cancellation do not complete", { try await session.testAPKInstallFailureAndCancellationNeverReportCompletion() }),

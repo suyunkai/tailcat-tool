@@ -16,6 +16,7 @@ import Combine
 
     private struct Runtime {
         let connection: ForwardConnection
+        let address: String
         let adb: URL
         let generation: UUID
     }
@@ -32,6 +33,7 @@ import Combine
     private let configurationStore: ConfigurationStore?
     private let credentials: any CredentialStore
     private let runner: any CommandExecuting
+    private let resolveRelay: RelayAddressResolver
     private let makeTransport: @MainActor (URL, any CommandExecuting) -> any ForwardTransport
     private let cliScanner: (any CLISessionScanning)?
     private var cliMonitor: Task<Void, Never>?
@@ -57,17 +59,19 @@ import Combine
                 monitorInterval: UInt64 = 3_000_000_000,
                 cliScanner: (any CLISessionScanning)? = nil,
                 allowsComponentInstallation: Bool = true,
+                resolveRelay: @escaping RelayAddressResolver = RelayMap.connectionAddress,
                 makeTransport: @escaping @MainActor (URL, any CommandExecuting) -> any ForwardTransport = { TailcatTransport(executable: $0, runner: $1) }) {
         self.profiles = configuration.profiles
         self.tools = configuration.tools
         self.configurationStore = configurationStore
         self.credentials = CachedCredentialStore(credentials)
         self.runner = runner
+        self.resolveRelay = resolveRelay
         self.monitorInterval = monitorInterval
         self.makeTransport = makeTransport
         self.cliScanner = cliScanner
         self.componentInstaller = ComponentInstaller(runner: runner)
-        self.reachability = ReachabilityChecker(runner: runner)
+        self.reachability = ReachabilityChecker(runner: runner, resolveRelay: resolveRelay)
         self.allowsComponentInstallation = allowsComponentInstallation
         for profile in profiles { sessions[profile.id] = DeviceSession() }
     }
@@ -177,8 +181,9 @@ import Combine
     }
 
     public func saveDevice(id: UUID? = nil, name: String, address: String,
-                           preferredPort: Int?, remotePort: Int) throws -> UUID {
+                           preferredPort: Int?, remotePort: Int, relayMapURL: String? = nil) throws -> UUID {
         let (name, address) = try validatedDeviceInput(name: name, address: address, preferredPort: preferredPort, remotePort: remotePort)
+        let relayMapURL = try RelayMap.normalizedURL(relayMapURL)
         let deviceID = id ?? UUID()
         guard !isTemporary(deviceID) else { throw ManagerError.message("请使用“保存到我的设备”保存临时会话") }
         guard session(deviceID).serial == nil, !session(deviceID).state.isBusy else {
@@ -188,6 +193,7 @@ import Combine
         var updated = profiles
         var profile = updated.first { $0.id == deviceID } ?? DeviceProfile(id: deviceID, name: name)
         profile.name = name; profile.preferredPort = preferredPort; profile.remotePort = remotePort
+        profile.relayMapURL = relayMapURL
         if let index = updated.firstIndex(where: { $0.id == deviceID }) { updated[index] = profile }
         else { updated.append(profile) }
         try credentials.write(address, id: deviceID)
@@ -203,11 +209,28 @@ import Combine
         return deviceID
     }
 
+    /// Apply a relay map to future connections without replacing an active forward.
+    public func saveRelayMap(id: UUID, relayMapURL: String?) throws {
+        let url = try RelayMap.normalizedURL(relayMapURL)
+        if let index = temporaryProfiles.firstIndex(where: { $0.id == id }) {
+            temporaryProfiles[index].relayMapURL = url
+            return
+        }
+        guard let index = profiles.firstIndex(where: { $0.id == id }) else {
+            throw ManagerError.message("设备已移除，请重新选择设备")
+        }
+        var updated = profiles
+        updated[index].relayMapURL = url
+        try persist(profiles: updated)
+        profiles = updated
+    }
+
     public func addressForEditing(_ id: UUID) throws -> String { try address(for: id) ?? "" }
 
     /// Temporary profiles and credentials exist only in memory until explicitly promoted.
     @discardableResult public func saveTemporaryDevice(id: UUID? = nil, name: String = "", address: String,
-                                                      preferredPort: Int? = nil, remotePort: Int = 5555) throws -> UUID {
+                                                      preferredPort: Int? = nil, remotePort: Int = 5555,
+                                                      relayMapURL: String? = nil) throws -> UUID {
         let suppliedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let defaultName = id.flatMap { existing in temporaryProfiles.first { $0.id == existing }?.name } ?? "临时设备 \(nextTemporaryNumber)"
         let (name, address) = try validatedDeviceInput(name: suppliedName.isEmpty ? defaultName : suppliedName,
@@ -217,7 +240,8 @@ import Combine
             guard session(id).serial == nil, !session(id).state.isBusy else { throw ManagerError.message("请先断开该临时设备，再修改连接配置") }
         }
         let deviceID = id ?? UUID()
-        let profile = DeviceProfile(id: deviceID, name: name, preferredPort: preferredPort, remotePort: remotePort)
+        let profile = DeviceProfile(id: deviceID, name: name, preferredPort: preferredPort, remotePort: remotePort,
+                                    relayMapURL: try RelayMap.normalizedURL(relayMapURL))
         temporaryCredentials[deviceID] = address
         if let index = temporaryProfiles.firstIndex(where: { $0.id == deviceID }) { temporaryProfiles[index] = profile }
         else { temporaryProfiles.append(profile); sessions[deviceID] = DeviceSession(); nextTemporaryNumber += 1 }
@@ -341,9 +365,11 @@ import Combine
             do {
                 let tailcat = try ToolLocator.executable(self.tools.tailcat, name: "Tailcat")
                 let adb = try ToolLocator.executable(self.tools.adb, name: "ADB")
-                guard let address = try self.address(for: id), Credentials.isPlausible(address) else {
+                guard let credential = try self.address(for: id), Credentials.isPlausible(credential) else {
                     throw ManagerError.message("设备没有有效连接凭据，请编辑设备或重新导入地址簿")
                 }
+                let address = try await self.resolveRelay(credential, profile.relayMapURL, tailcat, self.runner)
+                try Task.checkCancellation()
                 // Use the native parser to reject malformed addresses before starting a listener.
                 let parsed = try await self.runner.run(Command(tailcat, ["parse", address], timeout: 5), onOutput: { _ in })
                 try parsed.requireSuccess(); try Task.checkCancellation()
@@ -359,7 +385,7 @@ import Combine
                         self.transportExited(id, generation: generation, code: code)
                     })
                 guard self.isCurrent(id, generation), !Task.isCancelled else { await connection.handle.stop(); return }
-                self.runtimes[id] = Runtime(connection: connection, adb: adb, generation: generation)
+                self.runtimes[id] = Runtime(connection: connection, address: address, adb: adb, generation: generation)
                 self.change(id) { $0.serial = connection.serial; $0.pid = connection.handle.pid }
                 let result = try await self.runner.run(Command(adb, ["connect", connection.serial], timeout: 15), onOutput: { _ in })
                 try Task.checkCancellation()
@@ -505,10 +531,15 @@ import Combine
     }
 
     public func testAllDevices() {
-        reachability.start(profiles: allProfiles, tailcatPath: tools.tailcat,
+        let profilesToTest = allProfiles
+        reachability.start(profiles: profilesToTest, tailcatPath: tools.tailcat,
                            temporaryIDs: Set(temporaryProfiles.map(\.id)),
                            adbState: { [weak self] id in self?.session(id).state ?? .disconnected }) { [weak self] id in
-            try self?.address(for: id)
+            guard let self else { return nil }
+            guard let snapshot = profilesToTest.first(where: { $0.id == id }), self.allProfiles.contains(snapshot) else {
+                throw ManagerError.message("设备配置已变更，请重新测试")
+            }
+            return try self.address(for: id)
         }
     }
 
@@ -516,15 +547,21 @@ import Combine
         guard diagnosticJobs[id] == nil, let target = try? operationTarget(id, requireOnline: false) else { return }
         diagnosticJobs[id] = Task { [weak self] in
             guard let self else { return }
-            defer { self.diagnosticJobs.removeValue(forKey: id) }
+            guard self.targetIsCurrent(id, target), !Task.isCancelled else { return }
+            defer {
+                if self.targetIsCurrent(id, target) { self.diagnosticJobs.removeValue(forKey: id) }
+            }
             do {
-                guard let address = try self.address(for: id) else { return }
+                // Ping the address used by this forward, including its resolved relay. The
+                // external CLI owns its settings and matches the original saved address.
+                guard let address = try self.runtimes[id]?.address ?? self.address(for: id) else { return }
                 let executable = try ToolLocator.executable(self.tools.tailcat, name: "Tailcat")
                 let result = try await self.runner.run(Command(executable, ["ping", "--timeout=3s", address], timeout: 5), onOutput: { _ in })
                 guard self.targetIsCurrent(id, target), !Task.isCancelled else { return }
                 let output = Credentials.redact(result.output, address: address)
                 let pong = output.components(separatedBy: "\n").last { $0.hasPrefix("pong in ") }
-                self.changeTargetDetails(id, target: target) { $0.route = pong ?? "探测失败" }
+                let prefix = self.session(id).isExternalCLI ? "CLI 管理 · 地址独立探测 " : ""
+                self.changeTargetDetails(id, target: target) { $0.route = prefix + (pong ?? "探测失败") }
                 self.log(id, output.isEmpty ? "Tailcat 探测未返回结果" : output)
             } catch {
                 guard self.targetIsCurrent(id, target), !Task.isCancelled else { return }
