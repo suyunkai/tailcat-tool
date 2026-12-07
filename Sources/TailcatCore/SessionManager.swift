@@ -569,11 +569,13 @@ import Combine
                          command: Command(snapshot.adb, ["-s", snapshot.serial] + arguments, timeout: timeout))
     }
 
-    @discardableResult public func beginScreen(_ id: UUID) throws -> UUID {
+    @discardableResult public func beginScreen(_ id: UUID, includeAudio: Bool = false) throws -> UUID {
         let snapshot = try operationTarget(id)
         let executable = try ToolLocator.executable(tools.scrcpy, name: "scrcpy")
+        var arguments = ["-s", snapshot.serial, "--max-size=1280", "--video-bit-rate=4M", "--max-fps=30"]
+        if !includeAudio { arguments.append("--no-audio") }
         return startTask(id, title: "屏幕控制", target: snapshot,
-                         command: Command(executable, ["-s", snapshot.serial, "--max-size=1280", "--video-bit-rate=4M", "--max-fps=30"], timeout: 86_400,
+                         command: Command(executable, arguments, timeout: 86_400,
                                           environment: ["ADB": snapshot.adb.path]))
     }
 
