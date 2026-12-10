@@ -47,6 +47,13 @@ import TailcatCore
     {"Regions":{"302":{"RegionID":302,"RegionCode":"test","RegionName":"Test",
     "Nodes":[{"Name":"test","RegionID":302,"HostName":"relay.example","DERPPort":443,"STUNPort":3478}]}}}
     """
+    static let multiRegionMap = """
+    {"OmitDefaultRegions":true,"Regions":{
+    "901":{"RegionID":901,"RegionCode":"cn-gz","RegionName":"cn-gz",
+    "Nodes":[{"Name":"cn-gz","RegionID":901,"HostName":"gz.relay.example","IPv4":"93.184.216.34","DERPPort":23612,"STUNPort":55756}]},
+    "902":{"RegionID":902,"RegionCode":"cn-qd","RegionName":"cn-qd",
+    "Nodes":[{"Name":"cn-qd","RegionID":902,"HostName":"qd.relay.example","IPv4":"93.184.216.35","DERPPort":38280,"STUNPort":31644}]}}}
+    """
     func testInputNormalizationAndLegacyDefaults() throws {
         try expectNil(try TailcatRelay.normalize(nil))
         try expectNil(try TailcatRelay.normalize(" \n"))
@@ -58,6 +65,10 @@ import TailcatCore
         try expectThrows(try TailcatRelay.normalize("{\"Regions\":{}}"))
         try expectThrows(try TailcatRelay.normalize(Self.map.replacingOccurrences(of: "\"DERPPort\":443", with: "\"DERPPort\":70000")))
         try expectThrows(try TailcatRelay.normalize(Self.map.replacingOccurrences(of: "\"RegionID\":302", with: "\"RegionID\":true")))
+        let normalizedMulti = try TailcatRelay.normalize(Self.multiRegionMap)
+        try expectTrue(normalizedMulti?.contains("\"901\"") == true)
+        try expectTrue(normalizedMulti?.contains("\"902\"") == true)
+        try expectThrows(try TailcatRelay.normalize(Self.multiRegionMap.replacingOccurrences(of: "\"Name\":\"cn-qd\"", with: "\"Name\":\"cn-gz\"")))
         let old = AppConfiguration(profiles: [DeviceProfile(name: "Old")])
         var fields = try JSONSerialization.jsonObject(with: JSONEncoder().encode(old)) as! [String: Any]
         fields.removeValue(forKey: "relayPresets")
@@ -80,21 +91,22 @@ import TailcatCore
         let address = "tc" + String(repeating: "T", count: 30)
         let custom = try manager.saveDevice(name: "Custom device", address: address, preferredPort: nil, remotePort: 5555, relaySource: firstURL)
         let standard = try manager.saveDevice(name: "Default device", address: address, preferredPort: nil, remotePort: 5555)
-        _ = try manager.saveRelayPreset(id: preset, name: "Custom", source: secondURL)
+        _ = try manager.saveRelayPreset(id: preset, name: "国内加速节点", source: secondURL)
         let a = manager.connect(custom), b = manager.connect(standard)
         await a?.value; await b?.value
         try expectEqual(Set(sources.compactMap { $0 }), Set([firstURL]))
         try expectEqual(sources.filter { $0 == nil }.count, 1)
         await manager.disconnectAll()
-        let temporary = try manager.saveTemporaryDevice(address: address, relaySource: Self.map)
+        let temporary = try manager.saveTemporaryDevice(address: address, relaySource: Self.multiRegionMap)
         try expectEqual(try store.load().profiles.count, 2)
         try manager.promoteTemporaryDevice(temporary, name: "Promoted JSON")
         try manager.updateTools(settings)
         let loaded = try store.load()
+        try expectEqual(loaded.relayPresets.first?.name, "国内加速节点")
         try expectEqual(loaded.relayPresets.first?.source, secondURL)
         try expectEqual(loaded.profiles.first { $0.id == custom }?.relaySource, firstURL)
         try expectNil(loaded.profiles.first { $0.id == standard }?.relaySource)
-        try expectEqual(loaded.profiles.first { $0.id == temporary }?.relaySource, try TailcatRelay.normalize(Self.map))
+        try expectEqual(loaded.profiles.first { $0.id == temporary }?.relaySource, try TailcatRelay.normalize(Self.multiRegionMap))
         let before = try Data(contentsOf: root.appendingPathComponent("configuration.json"))
         try expectThrows(try manager.saveRelayPreset(name: "Invalid", source: "invalid"))
         try expectEqual(try Data(contentsOf: root.appendingPathComponent("configuration.json")), before)

@@ -56,6 +56,7 @@ public enum TailcatRelay {
                   number.doubleValue == Double(number.intValue) else { return nil }
             return number.intValue
         }
+        var nodeNames = Set<String>()
         for (key, rawRegion) in regions {
             guard let id = Int(key), id > 0, let region = rawRegion as? [String: Any], integer(region["RegionID"]) == id,
                   let nodes = region["Nodes"] as? [[String: Any]], !nodes.isEmpty, nodes.count <= 32 else {
@@ -67,6 +68,9 @@ public enum TailcatRelay {
                       let host = node["HostName"] as? String, !host.isEmpty,
                       host.range(of: "^[A-Za-z0-9_.:-]+$", options: .regularExpression) != nil else {
                     throw ManagerError.message("DERP 节点需要有效的名称、HostName 和匹配的 RegionID")
+                }
+                guard nodeNames.insert(name).inserted else {
+                    throw ManagerError.message("DERP 节点 Name 不能重复")
                 }
                 for (field, allowed) in [("DERPPort", 0...65535), ("STUNPort", -1...65535)] where node[field] != nil {
                     guard let port = integer(node[field]), allowed.contains(port) else {
